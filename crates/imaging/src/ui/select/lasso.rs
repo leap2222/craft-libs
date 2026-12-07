@@ -1,7 +1,7 @@
 //! [`LassoTool`]: the freehand Lasso with Alt-latched straight segments, and the pieces the Polygonal Lasso shares.
 
 use craft_behavior::geometry::{ConstrainStyle, DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft, SelectionOperation};
-use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton, PointerGlyph};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, ToolIcon};
@@ -73,6 +73,10 @@ pub(super) fn cursor(shown: &LassoCursor<'_>, probe: &dyn SelectionProbe, cx: &T
     // Under the canvas's precise cursor (Other Cursors > Precise, swapped by Caps Lock) the pointer is the crosshair,
     // its centre the point the outline takes, with the operation's badge.
     if cx.precise() {
+        let badge = match badge {
+            Some(CursorBadge::Intersect) if matches!(icon, ToolIcon::Lasso) => Some(CursorBadge::IntersectStar),
+            other => other,
+        };
         return badge.map_or(CursorIcon::Crosshair.into(), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into());
     }
     PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, icon.icon(), badge).into()
@@ -305,16 +309,22 @@ impl CanvasTool for SelectToolPass<'_, LassoTool> {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.tool.draft.takes_retract())
     }
 
+    /// Between straight-segment clicks (Alt latched, the button up) the Polygonal Lasso's icon, as the reference
+    /// application measured (photocraft#19881); there an outline latched New over a selection shows the Intersect
+    /// badge, though closing it still replaces the selection. The lasso icon with the button down, and the crosshair
+    /// under the precise cursor, as before.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
-        let shown = LassoCursor {
-            icon: ToolIcon::Lasso,
-            draft: &tool.draft,
-            operation: tool.operation,
-            bar: tool.bar,
-            inside: tool.inside.as_ref(),
-            rule: PressRule::Drags,
+        // A Mixed outline open with the button up is in straight segments: releasing Alt or the button closes it otherwise.
+        let straight = tool.draft.takes_retract() && !cx.precise();
+        let (icon, operation) = if straight {
+            let badged =
+                if tool.operation == SelectionOperation::New && self.probe.has_selection() { SelectionOperation::Intersect } else { tool.operation };
+            (ToolIcon::PolygonalLasso, badged)
+        } else {
+            (ToolIcon::Lasso, tool.operation)
         };
+        let shown = LassoCursor { icon, draft: &tool.draft, operation, bar: tool.bar, inside: tool.inside.as_ref(), rule: PressRule::Drags };
         cursor(&shown, self.probe, cx)
     }
 
